@@ -495,6 +495,14 @@ class ReplicationStreamReader:
                     self._allow_leading_crlf = False
                 elif self._buffer:
                     self._allow_leading_crlf = False
+            # Redis errors are RESP lines, not replication commands. Read the
+            # complete line (including fragmented replies) for diagnostics.
+            if self._buffer[:1] == b"-":
+                error = self._readline()[1:]
+                raise ReplicationProtocolError(
+                    "Redis replication error: "
+                    + error.decode("utf-8", errors="replace")
+                )
             parsed = self._command_parser.parse(self._buffer)
             if parsed is not None:
                 return parsed

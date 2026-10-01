@@ -1430,3 +1430,37 @@ def test_sync_handler_getack_replies_after_committing_request_frame():
         parts == ("REPLCONF", "ACK", committed)
         for parts in connection.sent
     )
+
+
+@pytest.mark.parametrize("chunks", [
+    [b"-ERR replication denied\r\n"],
+    [b"-ER", b"R replication denied\r", b"\n"],
+])
+def test_replication_error_reply_preserves_server_diagnostic(chunks):
+    reader = ReplicationStreamReader(ChunkSocket(chunks))
+    with pytest.raises(ReplicationProtocolError, match="Redis replication error: ERR replication denied"):
+        reader.peek_command()
+
+
+@pytest.mark.parametrize("invalid", [b"-ERR denied\r\n", b"!invalid\r\n"])
+def test_protocol_failure_reconnects_from_committed_offset_without_poison(invalid):
+    handler = PSyncIncrementalHandler(object(), ack_interval=0.01)
+    handler.running = True
+    handler.replication_offset = 100
+    handler._received_offset = 100
+    connection = FakeConnection(ChunkSocket([invalid]))
+    assert handler._receive_command_stream(connection, lambda _: True, _manage_ack=False) is False
+    assert isinstance(handler.last_error, ReplicationProtocolError)
+    assert handler.pending_buffer == b""
+    assert handler.received_offset == 100
+    assert handler.replication_offset == 100
+    delivered = []
+    def callback(command):
+        delivered.append(command)
+        handler.running = False
+        return True
+    frame = resp_command(b"SET", b"k", b"v")
+    resumed = FakeConnection(ChunkSocket([frame]))
+    assert handler._receive_command_stream(resumed, callback, _manage_ack=False) is True
+    assert delivered == [[b"SET", b"k", b"v"]]
+    assert handler.replication_offset == 100 + len(frame)

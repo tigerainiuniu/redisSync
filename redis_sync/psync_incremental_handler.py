@@ -1159,6 +1159,15 @@ class PSyncIncrementalHandler:
                 self._received_offset = (
                     self.replication_offset + reader.pending_size
                 )
+            except ReplicationProtocolError as exc:
+                self.last_error = exc
+                # Invalid bytes cannot be resumed as a partial command. Ask
+                # the source to resend from the last successfully applied
+                # offset, rather than counting an error reply as backlog.
+                self._pending_buffer = bytearray()
+                self._received_offset = self.replication_offset
+                logger.error("replication command stream failed: %s", exc)
+                return False
             except ReplicationConnectionClosed as exc:
                 self.last_error = exc
                 reader.discard_partial_snapshot_terminator()

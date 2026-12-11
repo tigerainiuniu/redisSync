@@ -1779,3 +1779,132 @@ def test_replication_status_marks_blocked_fullresync_snapshot_unhealthy():
         release_callback.set()
         worker.join(timeout=1)
         service.stop()
+
+
+class _RawCommandPool:
+    """按顺序发放连接的假连接池，记录借出与归还。"""
+
+    connection_kwargs = {"db": 0}
+
+    def __init__(self, connections):
+        self._pending = list(connections)
+        self.issued = []
+        self.released = []
+
+    def get_connection(self, _command_name=None):
+        connection = self._pending.pop(0)
+        self.issued.append(connection)
+        return connection
+
+    def release(self, connection):
+        self.released.append(connection)
+
+
+class _ScriptedConnection:
+    """可以指定响应或异常的命令连接。"""
+
+    def __init__(self, response=None, error=None, socket_timeout=60):
+        self.response = response
+        self.error = error
+        self.socket_timeout = socket_timeout
+        self.disconnected = False
+        self.timeouts = []
+        self._sock = _FakeSocket(self.timeouts)
+
+    def send_command(self, *_args, **_kwargs):
+        pass
+
+    def read_response(self, **_kwargs):
+        if self.error is not None:
+            raise self.error
+        return self.response
+
+    def disconnect(self):
+        self.disconnected = True
+        self._sock = None
+
+
+class _FakeSocket:
+    def __init__(self, recorder):
+        self.recorder = recorder
+
+    def settimeout(self, value):
+        self.recorder.append(value)
+
+
+def test_command_key_lookup_retries_after_stale_source_connection():
+    """源端代理回收连接后，半开连接会让读操作超时，必须换连接重试。"""
+
+    stale = _ScriptedConnection(
+        error=redis.exceptions.TimeoutError("Timeout reading from socket")
+    )
+    healthy = _ScriptedConnection(response=[b"key"])
+    pool = _RawCommandPool([stale, healthy])
+    source = FakeSource()
+    source.connection_pool = pool
+    service = service_for(source=source)
+    try:
+        assert service._command_keys([b"SET", b"key", b"value"]) == [b"key"]
+    finally:
+        service.stop()
+
+    assert pool.issued == [stale, healthy]
+    # 失效连接必须断开再归还，否则下一条命令借到它还会再卡一个超时。
+    assert stale.disconnected is True
+    assert healthy.disconnected is False
+    assert pool.released == [stale, healthy]
+
+
+def test_command_key_lookup_gives_up_after_retry_budget():
+    first = _ScriptedConnection(
+        error=redis.exceptions.TimeoutError("Timeout reading from socket")
+    )
+    second = _ScriptedConnection(
+        error=redis.exceptions.TimeoutError("Timeout reading from socket")
+    )
+    pool = _RawCommandPool([first, second])
+    source = FakeSource()
+    source.connection_pool = pool
+    service = service_for(source=source)
+    try:
+        with pytest.raises(RuntimeError, match="COMMAND GETKEYS rejected"):
+            service._command_keys([b"HDEL", b"key", b"field"])
+    finally:
+        service.stop()
+
+    assert pool.issued == [first, second]
+    assert first.disconnected is True
+    assert second.disconnected is True
+
+
+def test_command_key_lookup_does_not_retry_non_connection_errors():
+    failing = _ScriptedConnection(error=ValueError("bad response"))
+    pool = _RawCommandPool([failing])
+    source = FakeSource()
+    source.connection_pool = pool
+    service = service_for(source=source)
+    try:
+        with pytest.raises(RuntimeError, match="COMMAND GETKEYS rejected"):
+            service._command_keys([b"SET", b"key", b"value"])
+    finally:
+        service.stop()
+
+    assert pool.issued == [failing]
+    assert failing.disconnected is True
+
+
+def test_command_key_lookup_shortens_socket_timeout_for_source_command():
+    connection = _ScriptedConnection(response=[b"key"], socket_timeout=60)
+    pool = _RawCommandPool([connection])
+    source = FakeSource()
+    source.connection_pool = pool
+    service = service_for(source=source)
+    try:
+        assert service._command_keys([b"SET", b"key", b"value"]) == [b"key"]
+    finally:
+        service.stop()
+
+    assert connection.timeouts == [
+        unified_incremental_service.SOURCE_COMMAND_TIMEOUT,
+        60,
+    ]

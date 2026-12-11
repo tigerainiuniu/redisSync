@@ -32,9 +32,34 @@ logger = logging.getLogger(__name__)
 MAX_PIPELINE_KEYS = 200
 DEFAULT_TARGET_CONNECTION_IDLE_TIMEOUT = 60.0
 
+# 源端 Redis 前面通常有一层代理，代理会静默回收长时间空闲的连接。被回收的
+# 连接在本地看来是"半开"的：socket 句柄还在，连接池的 can_read() 探不到任何
+# 数据，于是被判定为健康；命令写进内核缓冲照样成功，读响应却一直阻塞到
+# socket_timeout（生产配置是 60 秒）。
+#
+# COMMAND GETKEYS 是每条写命令都要走的单条短命令，用独立的短超时，撞上失效
+# 连接时把连接彻底断开再换一条重试，避免一条写命令因为连接被回收就丢掉。
+SOURCE_COMMAND_TIMEOUT = 10.0
+SOURCE_COMMAND_ATTEMPTS = 2
+
 
 def _bounded_pipeline_batch_size(value) -> int:
     return max(1, min(int(value), MAX_PIPELINE_KEYS))
+
+
+def _is_recoverable_source_error(error: BaseException) -> bool:
+    """判断源端错误是否值得换一条连接重试。"""
+
+    return isinstance(
+        error,
+        (
+            redis.exceptions.TimeoutError,
+            redis.exceptions.ConnectionError,
+            TimeoutError,
+            ConnectionError,
+            OSError,
+        ),
+    )
 
 
 _DEFAULT_SKIP_COMMANDS = {
@@ -732,23 +757,44 @@ class UnifiedIncrementalService:
         )
 
     def _command_keys(self, command: List[bytes]) -> List[bytes]:
-        connection = None
         pool = getattr(self.source_client, "connection_pool", None)
-        try:
-            get_connection = getattr(pool, "get_connection", None)
-            release = getattr(pool, "release", None)
-            if callable(get_connection) and callable(release):
-                # Redis' reply is binary-safe, while redis-py's COMMAND response
-                # callback decodes GETKEYS results even when decode_responses is
-                # disabled. Reading from Connection bypasses that callback.
-                connection = get_connection("COMMAND")
-                if not self._register_source_command_connection(connection):
-                    raise RuntimeError("replication service is stopping")
-                connection.send_command(
-                    "COMMAND", "GETKEYS", *command, check_health=False
-                )
-                keys = connection.read_response(disable_decoding=True)
-            else:
+        get_connection = getattr(pool, "get_connection", None)
+        release = getattr(pool, "release", None)
+        if callable(get_connection) and callable(release):
+            # Redis' reply is binary-safe, while redis-py's COMMAND response
+            # callback decodes GETKEYS results even when decode_responses is
+            # disabled. Reading from Connection bypasses that callback.
+            keys = None
+            last_error = None
+            for attempt in range(1, SOURCE_COMMAND_ATTEMPTS + 1):
+                try:
+                    keys = self._read_source_command_keys(pool, command)
+                    break
+                except Exception as exc:
+                    last_error = exc
+                    if attempt >= SOURCE_COMMAND_ATTEMPTS:
+                        break
+                    if not _is_recoverable_source_error(exc):
+                        break
+                    # 停机时 _interrupt_source_command_connections 会主动断开
+                    # 连接，读操作会以 ConnectionError 结束；这不是连接被源端
+                    # 回收，重试只会再多借一次连接，没有意义。
+                    if self.shutdown_event.is_set() or self._stopped:
+                        break
+                    logger.warning(
+                        "COMMAND GETKEYS for %r failed (%s); discarded the "
+                        "source connection and retrying (%d/%d)",
+                        command[0],
+                        exc,
+                        attempt,
+                        SOURCE_COMMAND_ATTEMPTS,
+                    )
+            if keys is None and last_error is not None:
+                raise RuntimeError(
+                    f"COMMAND GETKEYS rejected {command[0]!r}: {last_error}"
+                ) from last_error
+        else:
+            try:
                 command_getkeys = getattr(
                     self.source_client, "command_getkeys", None
                 )
@@ -758,20 +804,10 @@ class UnifiedIncrementalService:
                     keys = self.source_client.execute_command(
                         "COMMAND GETKEYS", *command
                     )
-        except Exception as exc:
-            raise RuntimeError(
-                f"COMMAND GETKEYS rejected {command[0]!r}: {exc}"
-            ) from exc
-        finally:
-            if connection is not None:
-                self._unregister_source_command_connection(connection)
-                try:
-                    pool.release(connection)
-                except Exception:
-                    logger.warning(
-                        "failed to release COMMAND GETKEYS connection",
-                        exc_info=True,
-                    )
+            except Exception as exc:
+                raise RuntimeError(
+                    f"COMMAND GETKEYS rejected {command[0]!r}: {exc}"
+                ) from exc
         if keys is None:
             return []
         if not isinstance(keys, (list, tuple)):
@@ -792,6 +828,94 @@ class UnifiedIncrementalService:
                     f"of type {type(key).__name__}"
                 )
         return normalized
+
+    def _read_source_command_keys(self, pool, command: List[bytes]):
+        """借一条源端连接执行 COMMAND GETKEYS，失败时把连接彻底丢弃。"""
+
+        connection = pool.get_connection("COMMAND")
+        keys = None
+        error = None
+        restore_timeout = None
+        try:
+            if not self._register_source_command_connection(connection):
+                raise RuntimeError("replication service is stopping")
+            restore_timeout = self._shorten_source_command_timeout(connection)
+            try:
+                connection.send_command(
+                    "COMMAND", "GETKEYS", *command, check_health=False
+                )
+                keys = connection.read_response(disable_decoding=True)
+            finally:
+                self._restore_source_command_timeout(connection, restore_timeout)
+        except Exception as exc:
+            error = exc
+        finally:
+            self._unregister_source_command_connection(connection)
+            if error is None:
+                self._release_source_connection(pool, connection)
+            else:
+                self._discard_source_connection(pool, connection)
+        if error is not None:
+            raise error
+        return keys
+
+    @staticmethod
+    def _shorten_source_command_timeout(connection):
+        """把这条连接的 socket 超时压到 SOURCE_COMMAND_TIMEOUT，返回原值。"""
+
+        sock = getattr(connection, "_sock", None)
+        if sock is None:
+            return None
+        current = getattr(connection, "socket_timeout", None)
+        if current is not None and current <= SOURCE_COMMAND_TIMEOUT:
+            return None
+        try:
+            sock.settimeout(SOURCE_COMMAND_TIMEOUT)
+        except OSError:
+            return None
+        return current
+
+    @staticmethod
+    def _restore_source_command_timeout(connection, original) -> None:
+        if original is None:
+            return
+        sock = getattr(connection, "_sock", None)
+        if sock is None:
+            return
+        try:
+            sock.settimeout(original)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _release_source_connection(pool, connection) -> None:
+        try:
+            pool.release(connection)
+        except Exception:
+            logger.warning(
+                "failed to release COMMAND GETKEYS connection",
+                exc_info=True,
+            )
+
+    @staticmethod
+    def _discard_source_connection(pool, connection) -> None:
+        """断开连接后再归还，保证下次借出时会重新建连。
+
+        源端代理回收连接后本地是半开状态，连接池的 can_read() 探不出来。
+        如果把这条连接原样还回池子，下一条命令借到它还会再卡一个超时。
+        """
+
+        try:
+            connection.disconnect()
+        except Exception:
+            pass
+        try:
+            pool.release(connection)
+        except Exception:
+            logger.warning(
+                "failed to release COMMAND GETKEYS connection",
+                exc_info=True,
+            )
 
     def _register_source_command_connection(self, connection) -> bool:
         with self._source_command_connections_lock:

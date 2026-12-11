@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - 修复 PSYNC 并行分发在无活动目标、目标恢复、写入超时和服务停止时的确认与连接生命周期问题。
+- 修复源端前置代理回收空闲连接后 `COMMAND GETKEYS` 读到半开连接、阻塞到 `socket_timeout`（生产为 60 秒）并静默丢掉该条变更的问题。GETKEYS 现在使用独立的 10 秒 socket 超时，失效连接断开后换连接重试一次，不再把半开连接原样归还连接池。
 - 修复键大小过滤在 DUMP 后才执行的内存放大，以及启用 `max_key_size` 后全量迁移退化为逐键网络往返的问题；源端改为批量原子预检与 DUMP，并对源捕获和目标 RESTORE 管道实施负载上限。
 - 修复 SCAN 估算、截断页精度、默认验证强度、TTL 检测与连续任务重启竞态。
 - 修复 Web 请求阻塞停机、无界请求线程、外部监听缺少访问约束，以及状态页忽略复制链路异常的问题。

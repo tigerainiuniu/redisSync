@@ -1827,8 +1827,13 @@ class _ScriptedConnection:
 class _FakeSocket:
     def __init__(self, recorder):
         self.recorder = recorder
+        self.timeout = 60
+
+    def gettimeout(self):
+        return self.timeout
 
     def settimeout(self, value):
+        self.timeout = value
         self.recorder.append(value)
 
 
@@ -1908,3 +1913,124 @@ def test_command_key_lookup_shortens_socket_timeout_for_source_command():
         unified_incremental_service.SOURCE_COMMAND_TIMEOUT,
         60,
     ]
+
+
+class _IdleCommandConnection(_ScriptedConnection):
+    def __init__(self):
+        super().__init__(response=[b"key"])
+        self.stale = False
+        self.reconnects = 0
+        self.sent = []
+        self.after_connect = None
+
+    def connect(self):
+        self.reconnects += 1
+        self.disconnected = False
+        self.stale = False
+        self._sock = _FakeSocket(self.timeouts)
+        if self.after_connect:
+            self.after_connect()
+
+    def send_command(self, *args, **_kwargs):
+        self.sent.append(args)
+
+    def read_response(self, **kwargs):
+        if self.stale:
+            raise redis.TimeoutError("idle connection silently dropped")
+        return super().read_response(**kwargs)
+
+
+def test_command_key_lookup_reconnects_before_first_use_of_unknown_socket():
+    connection = _IdleCommandConnection()
+    connection.stale = True
+    source = FakeSource()
+    source.connection_pool = _RawCommandPool([connection])
+    service = service_for(source=source)
+    try:
+        assert service._command_keys([b"HSET", b"key", b"field", b"value"]) == [b"key"]
+        assert connection.reconnects == 1
+        assert len(connection.sent) == 1
+        assert source.connection_pool.issued == [connection]
+    finally:
+        service.stop()
+
+
+def test_command_key_lookup_reuses_active_socket_but_refreshes_after_idle(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(unified_incremental_service.time, "monotonic", lambda: clock[0])
+    connection = _IdleCommandConnection()
+    source = FakeSource()
+    source.connection_pool = _RawCommandPool([connection] * 3)
+    service = service_for(source=source)
+    try:
+        command = [b"HDEL", b"key", b"field"]
+        assert service._command_keys(command) == [b"key"]
+        assert connection.reconnects == 1
+        clock[0] += 10
+        assert service._command_keys(command) == [b"key"]
+        assert connection.reconnects == 1
+        connection.stale = True
+        clock[0] += 60
+        assert service._command_keys(command) == [b"key"]
+        assert connection.reconnects == 2
+        assert len(connection.sent) == 3
+        assert len(source.connection_pool.issued) == 3
+    finally:
+        service.stop()
+
+
+def test_command_key_lookup_refreshes_each_pooled_connection_independently(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(unified_incremental_service.time, "monotonic", lambda: clock[0])
+    first, second = _IdleCommandConnection(), _IdleCommandConnection()
+    source = FakeSource()
+    source.connection_pool = _RawCommandPool([first, second, second, first])
+    service = service_for(source=source)
+    try:
+        command = [b"DEL", b"key"]
+        assert service._command_keys(command) == [b"key"]
+        clock[0] += 30
+        assert service._command_keys(command) == [b"key"]
+        clock[0] += 30
+        assert service._command_keys(command) == [b"key"]
+        first.stale = True
+        assert service._command_keys(command) == [b"key"]
+        assert first.reconnects == 2
+        assert second.reconnects == 1
+    finally:
+        service.stop()
+
+
+def test_command_key_lookup_does_not_send_if_stopped_during_reconnect():
+    connection = _IdleCommandConnection()
+    source = FakeSource()
+    source.connection_pool = _RawCommandPool([connection])
+    service = service_for(source=source)
+    connection.after_connect = service.shutdown_event.set
+    try:
+        with pytest.raises(RuntimeError, match="replication service is stopping"):
+            service._command_keys([b"DEL", b"key"])
+        assert connection.sent == []
+        assert connection.disconnected is True
+        assert source.connection_pool.released == [connection]
+    finally:
+        service.stop()
+
+
+@pytest.mark.parametrize("timeout", [None, 2.0, 60.0])
+def test_command_key_lookup_restores_actual_socket_timeout(timeout):
+    connection = _ScriptedConnection(response=[b"key"])
+    # The socket can differ from connection.socket_timeout, including None.
+    connection._sock.timeout = timeout
+    source = FakeSource()
+    source.connection_pool = _RawCommandPool([connection])
+    service = service_for(source=source)
+    try:
+        assert service._command_keys([b"DEL", b"key"]) == [b"key"]
+        assert connection._sock.gettimeout() == timeout
+        if timeout is None or timeout > 10:
+            assert connection.timeouts == [10.0, timeout]
+        else:
+            assert connection.timeouts == []
+    finally:
+        service.stop()

@@ -9,6 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Set, Tuple
+from weakref import WeakKeyDictionary
 
 import redis
 
@@ -32,13 +33,9 @@ logger = logging.getLogger(__name__)
 MAX_PIPELINE_KEYS = 200
 DEFAULT_TARGET_CONNECTION_IDLE_TIMEOUT = 60.0
 
-# 源端 Redis 前面通常有一层代理，代理会静默回收长时间空闲的连接。被回收的
-# 连接在本地看来是"半开"的：socket 句柄还在，连接池的 can_read() 探不到任何
-# 数据，于是被判定为健康；命令写进内核缓冲照样成功，读响应却一直阻塞到
-# socket_timeout（生产配置是 60 秒）。
-#
-# COMMAND GETKEYS 是每条写命令都要走的单条短命令，用独立的短超时，撞上失效
-# 连接时把连接彻底断开再换一条重试，避免一条写命令因为连接被回收就丢掉。
+# A silent idle disconnect can pass the pool's can_read() check. Refresh old
+# command sockets before sending; retain bounded retries for active failures.
+SOURCE_COMMAND_IDLE_TIMEOUT = 60.0
 SOURCE_COMMAND_TIMEOUT = 10.0
 SOURCE_COMMAND_ATTEMPTS = 2
 
@@ -243,6 +240,7 @@ class UnifiedIncrementalService:
         self._connection_reaper_thread: Optional[threading.Thread] = None
         self._source_command_connections: Dict[int, Any] = {}
         self._source_command_connections_lock = threading.Lock()
+        self._source_command_last_used = WeakKeyDictionary()
 
         # A failed fan-out may have succeeded on a subset of targets.  Retain
         # those acknowledgements so retrying a non-idempotent command does not
@@ -839,16 +837,23 @@ class UnifiedIncrementalService:
         try:
             if not self._register_source_command_connection(connection):
                 raise RuntimeError("replication service is stopping")
+            self._refresh_source_command_connection(connection)
+            if self.shutdown_event.is_set() or self._stopped:
+                raise RuntimeError("replication service is stopping")
             restore_timeout = self._shorten_source_command_timeout(connection)
             try:
                 connection.send_command(
                     "COMMAND", "GETKEYS", *command, check_health=False
                 )
                 keys = connection.read_response(disable_decoding=True)
+                with self._source_command_connections_lock:
+                    self._source_command_last_used[connection] = time.monotonic()
             finally:
                 self._restore_source_command_timeout(connection, restore_timeout)
         except Exception as exc:
             error = exc
+            with self._source_command_connections_lock:
+                self._source_command_last_used.pop(connection, None)
         finally:
             self._unregister_source_command_connection(connection)
             if error is None:
@@ -859,6 +864,25 @@ class UnifiedIncrementalService:
             raise error
         return keys
 
+    def _refresh_source_command_connection(self, connection) -> None:
+        """Replace idle sockets without waiting for a failed request first."""
+        connect = getattr(connection, "connect", None)
+        if not callable(connect) or getattr(connection, "_sock", None) is None:
+            return
+        with self._source_command_connections_lock:
+            last_used = self._source_command_last_used.get(connection)
+        if (
+            last_used is not None
+            and time.monotonic() - last_used < SOURCE_COMMAND_IDLE_TIMEOUT
+        ):
+            return
+        # Other source operations share this pool. An unfamiliar socket may
+        # have sat idle since full sync, so refresh it on first use as well.
+        connection.disconnect()
+        if self.shutdown_event.is_set() or self._stopped:
+            raise RuntimeError("replication service is stopping")
+        connect()
+
     @staticmethod
     def _shorten_source_command_timeout(connection):
         """把这条连接的 socket 超时压到 SOURCE_COMMAND_TIMEOUT，返回原值。"""
@@ -866,24 +890,24 @@ class UnifiedIncrementalService:
         sock = getattr(connection, "_sock", None)
         if sock is None:
             return None
-        current = getattr(connection, "socket_timeout", None)
+        current = sock.gettimeout()
         if current is not None and current <= SOURCE_COMMAND_TIMEOUT:
             return None
         try:
             sock.settimeout(SOURCE_COMMAND_TIMEOUT)
         except OSError:
             return None
-        return current
+        return sock, current
 
     @staticmethod
     def _restore_source_command_timeout(connection, original) -> None:
         if original is None:
             return
-        sock = getattr(connection, "_sock", None)
-        if sock is None:
+        sock, timeout = original
+        if getattr(connection, "_sock", None) is not sock:
             return
         try:
-            sock.settimeout(original)
+            sock.settimeout(timeout)
         except OSError:
             pass
 

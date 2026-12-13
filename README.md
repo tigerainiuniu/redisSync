@@ -242,6 +242,8 @@ SCAN 向目标写入前，会将本轮涉及的键标记为待确认。所有参
 
 PSYNC 实时写入中，`target_command_timeout` 是单个目标写入的硬截止时间，默认 5 秒。超时后服务会断开该目标的底层连接，其他健康目标继续同步。空闲实时写连接在 `target_connection_idle_timeout` 到期后回收。
 
+PSYNC 用普通源端连接执行 `COMMAND GETKEYS`，这条连接与复制流连接分开。首次使用或距上次成功查询已满 60 秒时，服务会先重连，再发命令，避免空闲连接失效后先卡一次超时。查询的 socket 超时最多为 10 秒，连接异常时再重试一次；这不限制建连耗时。两次都失败时保留该条变更等待重试。
+
 TTL 以绝对毫秒时间写入目标。源 Redis、同步主机和目标 Redis 的系统时钟应保持同步，时钟偏差会直接反映到过期时间上。
 
 目标不支持 `RESTORE ABSTTL` 时，服务使用临时键、`PEXPIREAT` 和原子重命名保留截止时间。DUMP 格式不兼容时，字符串和常见容器类型会在 `WATCH` 保护下按类型复制；Stream 键不走该降级路径，以免丢失 consumer group 和 PEL 语义。
@@ -418,6 +420,7 @@ curl -H 'X-API-Key: API_KEY' http://127.0.0.1:8080/api/status
 常见情况：
 
 - PSYNC 频繁出现 `FULLRESYNC`：检查网络断开记录和源端 `INFO replication`，确认复制 backlog 能覆盖预期断线时间。
+- `COMMAND GETKEYS ... retrying (1/2)`：源端查询发生了连接异常，服务正在重连重试。结合 `replication.last_error`、`pending_offset_bytes` 和 offset 是否继续推进判断恢复情况；目标健康数量本身不代表复制没有延迟。
 - SCAN 模式延迟偏高：检查 `incremental_sync.interval`。缩短间隔会增加源 Redis 的扫描负载。
 - SCAN 内存预算超限：缩小受管键范围，或在评估主机内存后提高 `memory_limit`。降低 `scan_count` 和 `pipeline_batch_size` 只能缓解瞬时峰值；超限时本轮扫描失败且不会推进检查点。
 - 单个目标反复恢复：检查该目标的写入延迟、`target_command_timeout`、连接池和服务日志；健康目标在此期间仍会继续同步。

@@ -326,7 +326,8 @@ class ScanHandler:
                     sample_size: Optional[int] = None,
                     use_fast_mode: bool = True,
                     key_types: Optional[List[str]] = None,
-                    key_filter: Optional["KeySyncFilter"] = None) -> Dict[str, Any]:
+                    key_filter: Optional["KeySyncFilter"] = None,
+                    preserve_ttl: bool = True) -> Dict[str, Any]:
         """
         Compare keys between source and target Redis instances.
 
@@ -334,6 +335,7 @@ class ScanHandler:
             pattern: Key pattern to compare
             sample_size: Limit comparison to a sample of keys
             use_fast_mode: Use fast mode (Pipeline batch comparison, only check existence and type)
+            preserve_ttl: In full mode, compare TTLs when True; require a persistent target when False
 
         Returns:
             Comparison results
@@ -346,7 +348,8 @@ class ScanHandler:
             )
         else:
             return self._compare_keys_full(
-                pattern, sample_size, key_types=key_types, key_filter=key_filter
+                pattern, sample_size, key_types=key_types, key_filter=key_filter,
+                preserve_ttl=preserve_ttl,
             )
 
     def _verification_batches(
@@ -482,6 +485,7 @@ class ScanHandler:
         sample_size: Optional[int],
         key_types: Optional[List[str]] = None,
         key_filter: Optional["KeySyncFilter"] = None,
+        preserve_ttl: bool = True,
     ) -> Dict[str, Any]:
         """完整验证模式：检查键存在、类型、值（逐个处理，慢）"""
         results = {
@@ -501,7 +505,7 @@ class ScanHandler:
                     break
 
                 try:
-                    comparison = self._compare_single_key(key)
+                    comparison = self._compare_single_key(key, preserve_ttl=preserve_ttl)
                     results['total_compared'] += 1
 
                     if comparison['exists_in_target']:
@@ -537,7 +541,7 @@ class ScanHandler:
         logger.info(f"Full comparison completed. Compared {results['total_compared']} keys")
         return results
     
-    def _compare_single_key(self, key: str) -> Dict[str, Any]:
+    def _compare_single_key(self, key: str, preserve_ttl: bool = True) -> Dict[str, Any]:
         """Compare a single key between source and target."""
         result = {
             'exists_in_target': False,
@@ -567,10 +571,16 @@ class ScanHandler:
             key_type=source_type,
         )
         
-        # Compare TTL
-        source_ttl = self.source_client.ttl(key)
         target_ttl = self.target_client.ttl(key)
-        # Allow some tolerance for TTL comparison (within 2 seconds)
-        result['ttl_match'] = abs(source_ttl - target_ttl) <= 2 if source_ttl > 0 and target_ttl > 0 else source_ttl == target_ttl
+        if preserve_ttl:
+            source_ttl = self.source_client.ttl(key)
+            # Allow two seconds for elapsed time between the queries.
+            result['ttl_match'] = (
+                abs(source_ttl - target_ttl) <= 2
+                if source_ttl > 0 and target_ttl > 0
+                else source_ttl == target_ttl
+            )
+        else:
+            result['ttl_match'] = target_ttl == -1
         
         return result

@@ -12,7 +12,7 @@ def read_readme():
     if os.path.exists(readme_path):
         with open(readme_path, 'r', encoding='utf-8') as f:
             return f.read()
-    return "Redis Sync - 全面的Redis迁移和同步工具"
+    return "Redis Sync - Redis 数据迁移与同步工具"
 
 # 读取requirements文件
 def read_requirements():

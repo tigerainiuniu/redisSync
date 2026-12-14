@@ -15,6 +15,7 @@ import redis
 
 from .connection_manager import RedisConnectionManager
 from .key_sync import (
+    SourceStateChangedError,
     _is_absttl_compatibility_error,
     _is_restore_compatibility_error,
     _sync_key_fallback,
@@ -663,6 +664,8 @@ class UnifiedIncrementalService:
             if future.done():
                 try:
                     return future.result() is not False
+                except SourceStateChangedError:
+                    raise
                 except Exception as exc:
                     logger.error("target %s command failed: %s", target_name, exc)
                     return False
@@ -688,6 +691,8 @@ class UnifiedIncrementalService:
                 return future.result(timeout=min(0.05, remaining)) is not False
             except FuturesTimeoutError:
                 continue
+            except SourceStateChangedError:
+                raise
             except Exception as exc:
                 logger.error("target %s command failed: %s", target_name, exc)
                 return False
@@ -720,8 +725,20 @@ class UnifiedIncrementalService:
             # until that worker has actually finished with the connection.
             start_gate.set()
         failed_targets = []
+        source_state_changed = False
         for target_name, (future, submitted_at) in futures.items():
-            if self._wait_target_future(target_name, future, submitted_at):
+            try:
+                succeeded = self._wait_target_future(target_name, future, submitted_at)
+            except SourceStateChangedError as exc:
+                source_state_changed = True
+                logger.warning(
+                    "source state changed during delivery to %s; "
+                    "recapturing on retry: %s",
+                    target_name,
+                    exc,
+                )
+                continue
+            if succeeded:
                 self._finish_target_delivery(identity, target_name)
                 callback = self.target_success_callback
                 if callable(callback):
@@ -746,6 +763,13 @@ class UnifiedIncrementalService:
                         target_name,
                         exc,
                     )
+        if source_state_changed:
+            with self._delivery_lock:
+                if self._pending_delivery_key == identity:
+                    # Retire acknowledgements only after collecting this fan-out.
+                    # Every target must receive the replacement snapshot.
+                    self._pending_prepared_state = None
+                    self._pending_delivery_success.clear()
         return self._complete_delivery(identity)
 
     def _sync_command_to_targets(self, command: List[bytes]) -> bool:
@@ -828,7 +852,7 @@ class UnifiedIncrementalService:
         return normalized
 
     def _read_source_command_keys(self, pool, command: List[bytes]):
-        """借一条源端连接执行 COMMAND GETKEYS，失败时把连接彻底丢弃。"""
+        """借用源端连接查询键名，失败时断开 socket 后归还连接池。"""
 
         connection = pool.get_connection("COMMAND")
         keys = None
@@ -885,7 +909,7 @@ class UnifiedIncrementalService:
 
     @staticmethod
     def _shorten_source_command_timeout(connection):
-        """把这条连接的 socket 超时压到 SOURCE_COMMAND_TIMEOUT，返回原值。"""
+        """限制查询超时，返回需要恢复的 socket 和原超时值。"""
 
         sock = getattr(connection, "_sock", None)
         if sock is None:
@@ -923,11 +947,7 @@ class UnifiedIncrementalService:
 
     @staticmethod
     def _discard_source_connection(pool, connection) -> None:
-        """断开连接后再归还，保证下次借出时会重新建连。
-
-        源端代理回收连接后本地是半开状态，连接池的 can_read() 探不出来。
-        如果把这条连接原样还回池子，下一条命令借到它还会再卡一个超时。
-        """
+        """断开异常 socket 后归还连接，避免下一次借用时复用它。"""
 
         try:
             connection.disconnect()
@@ -1431,6 +1451,8 @@ class UnifiedIncrementalService:
                                         f"RESTORE compatibility fallback skipped key {key!r}"
                                     )
                     return True
+                except SourceStateChangedError:
+                    raise
                 except Exception as exc:
                     logger.error("target %s state apply failed: %s", target_name, exc)
                     self._drop_target_stream_connection(target_name, target_conn)

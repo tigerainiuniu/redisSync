@@ -219,7 +219,7 @@ TTL 默认保留。源端允许 `TIME` 时使用源 Redis 的绝对时间计算�
 
 当 `sync.mode: full` 且 `verify_migration: true` 时，同步结束后执行抽样验证：
 
-- `verify_mode: full` 比较键是否存在、类型、值和 TTL。
+- `verify_mode: full` 比较键是否存在、类型、值和 TTL。设置 `preserve_ttl: false`（CLI 的 `--no-ttl`）时，检查目标键是否为永久键。
 - `verify_mode: fast` 只检查存在性和类型，不比较值。
 
 `hybrid` 的首次对齐和故障恢复不执行这项抽样验证，它们依靠复制边界和后续命令回放完成衔接。
@@ -247,6 +247,8 @@ PSYNC 用普通源端连接执行 `COMMAND GETKEYS`，这条连接与复制流�
 TTL 以绝对毫秒时间写入目标。源 Redis、同步主机和目标 Redis 的系统时钟应保持同步，时钟偏差会直接反映到过期时间上。
 
 目标不支持 `RESTORE ABSTTL` 时，服务使用临时键、`PEXPIREAT` 和原子重命名保留截止时间。DUMP 格式不兼容时，字符串和常见容器类型会在 `WATCH` 保护下按类型复制；Stream 键不走该降级路径，以免丢失 consumer group 和 PEL 语义。
+
+PSYNC 的兼容复制如果发现源键已变化，会在重试时重新捕获状态，并向所有活动目标重发；该条变更完成前不推进复制偏移。
 
 ### 混合同步和恢复
 

@@ -492,7 +492,7 @@ class RedisSyncService:
             orchestrator = self.orchestrators[target_name]
             config = migration_config or self._create_sync_config()
 
-            self.logger.info(f"🚀 开始全量同步: {target_name} (时间戳: {start_time:.2f})")
+            self.logger.info(f"开始全量同步: {target_name} (时间戳: {start_time:.2f})")
 
             # 记录开始迁移前的时间
             before_migrate = time.time()
@@ -528,14 +528,14 @@ class RedisSyncService:
                     migrate_only_time = elapsed - verification_time
                     migrate_speed = migrated_keys / migrate_only_time if migrate_only_time > 0 else 0
                     self.logger.info(
-                        f"✅ {target_name} 全量同步完成 - "
+                        f"{target_name} 全量同步完成 - "
                         f"键数: {migrated_keys}, "
                         f"总耗时: {elapsed:.2f}秒 (迁移: {migrate_only_time:.2f}秒, 验证: {verification_time:.2f}秒), "
                         f"迁移速度: {migrate_speed:.0f} 键/秒"
                     )
                 else:
                     self.logger.info(
-                        f"✅ {target_name} 全量同步完成 - "
+                        f"{target_name} 全量同步完成 - "
                         f"键数: {migrated_keys}, "
                         f"耗时: {elapsed:.2f}秒, "
                         f"速度: {speed:.0f} 键/秒"
@@ -588,12 +588,12 @@ class RedisSyncService:
 
                 if changed_keys > 0:
                     self.stats[target_name].total_synced += synced_keys
-                    self.logger.info(f"✅ 增量同步完成: {target_name}")
+                    self.logger.info(f"增量同步完成: {target_name}")
                     self.logger.info(f"   变更键数: {changed_keys}")
                     self.logger.info(f"   同步成功: {synced_keys}")
                     self.logger.info(f"   同步失败: {failed_keys}")
                 else:
-                    self.logger.debug(f"✓ 增量同步: {target_name}, 无变更")
+                    self.logger.debug(f"增量同步: {target_name}, 无变更")
 
                 self.stats[target_name].last_sync_time = time.time()
                 self._reset_target_failures(self.stats[target_name])
@@ -603,7 +603,7 @@ class RedisSyncService:
             else:
                 errs = result.get('errors') or []
                 error_msg = '; '.join(errs) if errs else '未知错误'
-                self.logger.error(f"❌ 增量同步失败: {target_name}, 错误: {error_msg}")
+                self.logger.error(f"增量同步失败: {target_name}, 错误: {error_msg}")
                 raise Exception(error_msg)
 
         except Exception as e:
@@ -611,9 +611,9 @@ class RedisSyncService:
                 self.stats[target_name], e, failed_operations=1
             )
             if not self.stats[target_name].is_healthy:
-                self.logger.error(f"⚠️  目标 {target_name} 标记为不健康，连续失败次数: {self.stats[target_name].consecutive_failures}")
+                self.logger.error(f"目标 {target_name} 标记为不健康，连续失败次数: {self.stats[target_name].consecutive_failures}")
 
-            self.logger.error(f"❌ 增量同步失败: {target_name}, 错误: {e}", exc_info=True)
+            self.logger.error(f"增量同步失败: {target_name}, 错误: {e}", exc_info=True)
             return False
 
     @staticmethod
@@ -1641,17 +1641,17 @@ class RedisSyncService:
             if not has_global_changes and not has_healthy_pending:
                 if self._source_snapshot is None:
                     self._source_snapshot = changes.current_snapshot
-                self.logger.debug("✓ 统一增量同步: 无变更")
+                self.logger.debug("统一增量同步: 无变更")
                 return True
 
             if not healthy_targets:
                 self._last_scan_error = 'no healthy targets available for SCAN delivery'
-                self.logger.warning("⚠️  没有健康的目标可以同步")
+                self.logger.warning("没有健康的目标可以同步")
                 return False
 
             self._mark_change_set_pending(changes)
             change_count = len(changes.upserts) + len(changes.deletions)
-            self.logger.info(f"⇉ 并行同步 {change_count} 个键到 {len(healthy_targets)} 个目标")
+            self.logger.info(f"并行同步 {change_count} 个键到 {len(healthy_targets)} 个目标")
 
             # 使用线程池并行同步
             futures = []
@@ -1695,23 +1695,23 @@ class RedisSyncService:
                                 pending.pop(key, None)
                             if not pending:
                                 pending_by_target.pop(target_name, None)
-                        self.logger.info(f"  ✓ {target_name}: 同步完成")
+                        self.logger.info(f"  {target_name}: 同步完成")
                     else:
-                        self.logger.warning(f"  ✗ {target_name}: 同步失败")
+                        self.logger.warning(f"  {target_name}: 同步失败")
                 except Exception as e:
-                    self.logger.error(f"  ✗ {target_name}: {e}")
+                    self.logger.error(f"  {target_name}: {e}")
 
             all_succeeded = success_count == len(futures)
             if has_global_changes and all_succeeded:
                 self._commit_change_set(changes)
             self.logger.info(
-                f"✓ 统一同步完成: {success_count}/{len(futures)} 个目标成功"
+                f"统一同步完成: {success_count}/{len(futures)} 个目标成功"
             )
             return all_succeeded
 
         except Exception as e:
             self._last_scan_error = str(e)
-            self.logger.error(f"❌ 统一增量同步失败: {e}", exc_info=True)
+            self.logger.error(f"统一增量同步失败: {e}", exc_info=True)
             return False
 
     def _sync_change_set_to_target(
@@ -1735,11 +1735,11 @@ class RedisSyncService:
 
     def _unified_sync_coordinator(self):
         """统一同步协调器（扫描一次源，同步到所有目标）"""
-        self.logger.info("🚀 启动统一同步协调器")
+        self.logger.info("启动统一同步协调器")
 
         # 根据模式执行初始同步
         sync_mode = self.config['sync']['mode']
-        self.logger.info(f"📋 同步模式: {sync_mode}")
+        self.logger.info(f"同步模式: {sync_mode}")
 
         inc_config = self.config['sync'].get('incremental_sync', {})
         inc_method = inc_config.get(
@@ -1756,7 +1756,7 @@ class RedisSyncService:
             # boundary. Its FULLRESYNC callback preserves target-owned keys while
             # the capture worker retains every concurrent source change.
             self.logger.info(
-                "🔄 HYBRID 实时模式由首次 FULLRESYNC 执行受保护的全量对齐"
+                "HYBRID 实时模式由首次 FULLRESYNC 执行受保护的全量对齐"
             )
 
         # 全量同步阶段（并行执行到所有目标）
@@ -1782,10 +1782,10 @@ class RedisSyncService:
                     self.shutdown_event.set()
                     return
 
-            self.logger.info("🔄 开始全量同步阶段")
+            self.logger.info("开始全量同步阶段")
             target_count = len(self.target_connections)
             self.logger.info(f"   同步目标数: {target_count}")
-            self.logger.info(f"   优化模式: 并行全量同步")
+            self.logger.info("按目标并行执行全量同步")
 
             # 使用线程池并行执行全量同步
             full_sync_start = time.time()
@@ -1807,14 +1807,14 @@ class RedisSyncService:
                         complete_time = time.time()
                         wait_time = complete_time - submit_times[target_name]
                         if success:
-                            self.logger.info(f"  ✅ {target_name} 全量同步完成 (从提交到完成: {wait_time:.2f}秒)")
+                            self.logger.info(f"  {target_name} 全量同步完成 (从提交到完成: {wait_time:.2f}秒)")
                         else:
-                            self.logger.error(f"  ❌ {target_name} 全量同步失败")
+                            self.logger.error(f"  {target_name} 全量同步失败")
                     except Exception as e:
-                        self.logger.error(f"  ❌ {target_name} 全量同步异常: {e}")
+                        self.logger.error(f"  {target_name} 全量同步异常: {e}")
 
             full_sync_total = time.time() - full_sync_start
-            self.logger.info(f"✅ 全量同步阶段完成，总耗时: {full_sync_total:.2f}秒")
+            self.logger.info(f"全量同步阶段完成，总耗时: {full_sync_total:.2f}秒")
 
             if (
                 sync_mode == 'hybrid'
@@ -1848,7 +1848,7 @@ class RedisSyncService:
                             exc,
                         )
 
-            self.logger.info("✅ 全量同步阶段完成")
+            self.logger.info("全量同步阶段完成")
 
             if sync_mode == 'full' and any(
                 not stats.is_healthy for stats in self.stats.values()
@@ -1869,15 +1869,15 @@ class RedisSyncService:
                 # 检查增量同步模式
                 if inc_method in ['sync', 'psync']:
                     # 使用 SYNC/PSYNC 实时复制模式
-                    self.logger.info(f"🚀 使用 {inc_method.upper()} 实时复制模式")
+                    self.logger.info(f"使用 {inc_method.upper()} 实时复制模式")
                     self._start_realtime_replication(inc_method, inc_config)
                 else:
                     # 使用 SCAN 轮询模式
                     sync_interval = inc_config.get('interval', 5)
                     target_count = len(self.target_connections)
 
-                    self.logger.info(f"⏱️  增量同步间隔: {sync_interval} 秒")
-                    self.logger.info(f"✨ 优化模式：扫描一次源，并行同步到 {target_count} 个目标")
+                    self.logger.info(f"增量同步间隔: {sync_interval} 秒")
+                    self.logger.info(f"SCAN 轮询：扫描源库，并行同步到 {target_count} 个目标")
 
                     sync_count = 0
                     while self.running and not self.shutdown_event.is_set():
@@ -1891,16 +1891,16 @@ class RedisSyncService:
                             ]
 
                             if unhealthy_targets:
-                                self.logger.warning(f"⚠️  发现 {len(unhealthy_targets)} 个不健康的目标: {unhealthy_targets}")
+                                self.logger.warning(f"发现 {len(unhealthy_targets)} 个不健康的目标: {unhealthy_targets}")
 
                                 # 尝试恢复不健康的目标
                                 for target_name in unhealthy_targets:
                                     if not self._target_recovery_is_due(target_name):
                                         continue
-                                    self.logger.info(f"🔄 尝试恢复目标: {target_name}")
+                                    self.logger.info(f"尝试恢复目标: {target_name}")
                                     if not self._recover_target_connection(target_name):
                                         self.logger.warning(
-                                            "  ✗ 目标 %s 重新连接失败", target_name
+                                            "  目标 %s 重新连接失败", target_name
                                         )
                                         continue
                                     recovery_config = self._recovery_sync_config(
@@ -1941,30 +1941,30 @@ class RedisSyncService:
                                                 exc,
                                             )
                                             continue
-                                        self.logger.info(f"  ✓ 目标 {target_name} 恢复成功")
+                                        self.logger.info(f"  目标 {target_name} 恢复成功")
                                         self.stats[target_name].is_healthy = True
                                         self._reset_target_failures(
                                             self.stats[target_name]
                                         )
                                         self._clear_target_recovery_deadline(target_name)
                                     else:
-                                        self.logger.warning(f"  ✗ 目标 {target_name} 恢复失败")
+                                        self.logger.warning(f"  目标 {target_name} 恢复失败")
 
                             # 统一执行增量同步
-                            self.logger.info(f"🔄 [{sync_count}] 开始统一增量同步")
+                            self.logger.info(f"[{sync_count}] 开始统一增量同步")
                             self._perform_unified_incremental_sync()
 
                             # 等待下次同步
-                            self.logger.info(f"⏳ 等待 {sync_interval} 秒后进行下次同步...")
+                            self.logger.info(f"等待 {sync_interval} 秒后进行下次同步...")
                             if self.shutdown_event.wait(sync_interval):
                                 break
 
                         except Exception as e:
-                            self.logger.error(f"❌ 统一同步协调器异常: {e}", exc_info=True)
+                            self.logger.error(f"统一同步协调器异常: {e}", exc_info=True)
                             if self.shutdown_event.wait(sync_interval):
                                 break
 
-        self.logger.info("🛑 统一同步协调器结束")
+        self.logger.info("统一同步协调器结束")
 
     def _configured_target(self, target_name: str) -> Optional[Dict[str, Any]]:
         unavailable = self._unavailable_targets.get(target_name)
@@ -2472,7 +2472,7 @@ class RedisSyncService:
             worker.join(timeout=10)
 
         except Exception as e:
-            self.logger.error(f"❌ {mode.upper()} 复制失败: {e}", exc_info=True)
+            self.logger.error(f"{mode.upper()} 复制失败: {e}", exc_info=True)
             self.running = False
             self.shutdown_event.set()
 
@@ -2528,9 +2528,8 @@ class RedisSyncService:
                 self.sync_tasks.append(coordinator_thread)
                 started = True
 
-            self.logger.info(f"✅ Redis同步服务启动成功")
+            self.logger.info(f"Redis同步服务启动成功")
             self.logger.info(f"   同步目标数: {len(self.target_connections)}")
-            self.logger.info(f"   优化模式: 统一扫描 + 并行分发")
             return True
         finally:
             with lifecycle_lock:

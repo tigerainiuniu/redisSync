@@ -224,7 +224,7 @@ class IncrementalMigrationHandler:
                 deletion_candidates = set()
 
             if not changed_keys:
-                logger.info("✓ 未检测到键变更")
+                logger.info("未检测到键变更")
                 logger.info("=" * 60)
                 with self._stats_lock:
                     self.incremental_stats['last_sync_time'] = datetime.now()
@@ -237,7 +237,7 @@ class IncrementalMigrationHandler:
                     'duration': time.time() - start_time
                 }
 
-            logger.info(f"✓ 检测到 {len(changed_keys)} 个变更的键:")
+            logger.info(f"检测到 {len(changed_keys)} 个变更的键:")
             for i, key in enumerate(changed_keys[:10], 1):  # 只显示前10个
                 logger.info(f"  {i}. {key}")
             if len(changed_keys) > 10:
@@ -252,7 +252,7 @@ class IncrementalMigrationHandler:
                 key_filter=key_filter,
             )
 
-            logger.info(f"✓ 同步完成:")
+            logger.info(f"同步完成:")
             logger.info(f"  成功: {sync_result['synced']} 个")
             logger.info(f"  失败: {sync_result['failed']} 个")
 
@@ -274,10 +274,10 @@ class IncrementalMigrationHandler:
                 self.last_sync_time = start_time
 
             if success:
-                logger.info(f"✓ 增量同步完成，耗时: {duration:.2f} 秒")
+                logger.info(f"增量同步完成，耗时: {duration:.2f} 秒")
             else:
                 logger.error(
-                    "✗ 增量同步有 %s 个键失败，保留原同步检查点",
+                    "增量同步有 %s 个键失败，保留原同步检查点",
                     sync_result['failed'],
                 )
             logger.info("=" * 60)
@@ -295,7 +295,7 @@ class IncrementalMigrationHandler:
             return result
 
         except Exception as e:
-            logger.error(f"✗ 增量同步失败: {e}", exc_info=True)
+            logger.error(f"增量同步失败: {e}", exc_info=True)
             logger.info("=" * 60)
             return {
                 'success': False,
@@ -352,14 +352,7 @@ class IncrementalMigrationHandler:
                            max_changes: int,
                            key_filter: Optional[KeySyncFilter] = None,
                            return_deletions: bool = False):
-        """
-        检测变更的键。
-
-        这里使用多种策略来检测变更：
-        1. 比较键的最后修改时间（如果Redis支持）
-        2. 比较键的值哈希
-        3. 扫描所有键并与目标比较
-        """
+        """比较源、目标的值和 TTL，轮换分配更新与删除的检测额度。"""
         try:
             if max_changes <= 0:
                 return ([], set()) if return_deletions else []
@@ -429,7 +422,7 @@ class IncrementalMigrationHandler:
             return selected_changes
 
         except Exception as e:
-            logger.error(f"✗ 检测键变更失败: {e}", exc_info=True)
+            logger.error(f"检测键变更失败: {e}", exc_info=True)
             raise MigrationError(f"检测键变更失败: {e}") from e
     
     def _detect_changes_by_idle_time(self,
@@ -451,7 +444,7 @@ class IncrementalMigrationHandler:
         # 计算时间差（秒）
         time_diff = current_time - since_timestamp
 
-        logger.debug(f"🔍 检测变更：时间差={time_diff:.1f}秒")
+        logger.debug(f"检测变更：时间差={time_diff:.1f}秒")
 
         try:
             cursor = 0
@@ -507,7 +500,7 @@ class IncrementalMigrationHandler:
                             key = sub[i]
                             changed_keys.append(key)
                             logger.debug(
-                                "✓ 变更键: %r, idle=%s秒", key, idle_time
+                                "变更键: %r, idle=%s秒", key, idle_time
                             )
                             if len(changed_keys) >= max_changes:
                                 break
@@ -519,11 +512,11 @@ class IncrementalMigrationHandler:
                 if cursor == 0:
                     break
 
-            logger.info("✅ 检测到 %s 个变更键（流式 SCAN，未一次性加载全库键名）", len(changed_keys))
+            logger.info("IDLETIME 扫描选出 %s 个候选键", len(changed_keys))
             return changed_keys
 
         except Exception as e:
-            logger.error(f"❌ 检测变更失败: {e}", exc_info=True)
+            logger.error(f"检测变更失败: {e}", exc_info=True)
             raise MigrationError(f"IDLETIME 扫描失败: {e}") from e
     
     def _detect_changes_by_comparison(self,
@@ -821,12 +814,12 @@ class IncrementalMigrationHandler:
                     success = self._sync_single_key(key, key_types, key_filter)
                 if success:
                     synced_count += 1
-                    logger.debug(f"    ✓ 同步成功")
+                    logger.debug(f"    同步成功")
                 else:
                     failed_count += 1
-                    logger.warning(f"    ✗ 同步失败")
+                    logger.warning(f"    同步失败")
             except Exception as e:
-                logger.error(f"    ✗ 同步键 {key} 失败: {e}", exc_info=True)
+                logger.error(f"    同步键 {key} 失败: {e}", exc_info=True)
                 failed_count += 1
 
         logger.info(f"同步完成: 成功 {synced_count}, 失败 {failed_count}")
@@ -914,7 +907,7 @@ class IncrementalMigrationHandler:
             return True
 
         except Exception as e:
-            logger.error("      ✗ 同步键 %s 失败: %s", key, e, exc_info=True)
+            logger.error("      同步键 %s 失败: %s", key, e, exc_info=True)
             return False
 
     def _scan_page(self, cursor: int, pattern: str, count: int):

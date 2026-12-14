@@ -2,7 +2,7 @@
 Redis连接管理器
 
 处理源和目标Redis实例的连接，支持身份验证、SSL和连接池。
-支持自动重连和健康检查，适用于跨境远距离传输场景。
+连接失败时按配置退避重试。
 """
 
 import redis
@@ -95,9 +95,8 @@ class RedisConnectionManager:
         self._closed = False
         self.shutdown_event = shutdown_event
 
-        # 重试配置（适用于跨境传输）
         self.retry_config = retry_config or {
-            'max_attempts': 5,      # 增加重试次数
+            'max_attempts': 5,
             'backoff_factor': 2,    # 指数退避
             'max_delay': 60,        # 最大延迟60秒
             'initial_delay': 1      # 初始延迟1秒
@@ -217,7 +216,7 @@ class RedisConnectionManager:
                                  ssl_keyfile: Optional[str],
                                  connection_pool_kwargs: Optional[Dict[str, Any]],
                                  **kwargs) -> Dict[str, Any]:
-        """创建Redis连接配置（针对跨境传输优化）"""
+        """合并连接参数，显式配置覆盖默认值。"""
         config = {
             "host": host,
             "port": port,
@@ -230,13 +229,11 @@ class RedisConnectionManager:
             "ssl_keyfile": ssl_keyfile,
             "decode_responses": False,
 
-            # 跨境传输优化配置
-            "socket_timeout": 60,           # 增加超时时间到60秒
+            "socket_timeout": 60,
             "socket_connect_timeout": 30,   # 连接超时30秒
             "socket_keepalive": True,       # 启用TCP keepalive
-            # 注意：socket_keepalive_options 在某些系统上可能不支持，已移除
             "retry_on_timeout": True,       # 超时自动重试
-            "health_check_interval": 30,    # 每30秒健康检查
+            "health_check_interval": 30,    # 空闲超过 30 秒后，下次发命令前检查
             **kwargs
         }
 
@@ -274,7 +271,7 @@ class RedisConnectionManager:
                 # 测试连接
                 client.ping()
 
-                logger.info(f"✅ 成功连接到 {name} ({config['host']}:{config['port']})")
+                logger.info(f"成功连接到 {name} ({config['host']}:{config['port']})")
 
                 # 重置失败计数
                 self._connection_failures[name] = 0
@@ -293,7 +290,7 @@ class RedisConnectionManager:
                     # 计算退避延迟（指数退避）
                     delay = min(initial_delay * (backoff_factor ** (attempt - 1)), max_delay)
                     logger.warning(
-                        f"⚠️  连接 {name} 失败 (第 {attempt}/{max_attempts} 次): {e}"
+                        f"连接 {name} 失败 (第 {attempt}/{max_attempts} 次): {e}"
                         f"\n   {delay:.1f}秒后重试..."
                     )
                     if self.shutdown_event is not None:
@@ -304,12 +301,12 @@ class RedisConnectionManager:
                     else:
                         time.sleep(delay)
                 else:
-                    logger.error(f"❌ 连接 {name} 失败，已达最大重试次数: {e}")
+                    logger.error(f"连接 {name} 失败，已达最大重试次数: {e}")
 
             except Exception as e:
                 self._close_client(client)
                 last_error = e
-                logger.error(f"❌ 连接 {name} 时发生未预期的错误: {e}")
+                logger.error(f"连接 {name} 时发生未预期的错误: {e}")
                 break
 
         # 所有重试都失败
@@ -483,10 +480,10 @@ class RedisConnectionManager:
             return True
         except (redis.exceptions.ConnectionError,
                 redis.exceptions.TimeoutError) as e:
-            logger.warning(f"⚠️  {name} 健康检查失败: {e}")
+            logger.warning(f"{name} 健康检查失败: {e}")
             return False
         except Exception as e:
-            logger.error(f"❌ {name} 健康检查异常: {e}")
+            logger.error(f"{name} 健康检查异常: {e}")
             return False
 
     def reconnect_if_needed(self, client_type: str = 'source') -> Optional[redis.Redis]:
@@ -512,7 +509,7 @@ class RedisConnectionManager:
                 config = self._target_config
 
         if not config:
-            logger.error(f"❌ 无法重连 {client_type}: 配置不存在")
+            logger.error(f"无法重连 {client_type}: 配置不存在")
             return None
 
         name = f"{'源' if client_type == 'source' else '目标'}Redis {config.get('host')}:{config.get('port')}"
@@ -530,17 +527,17 @@ class RedisConnectionManager:
                 return None
 
         # 需要重连
-        logger.warning(f"🔄 {name} 连接断开，尝试重新连接...")
+        logger.warning(f"{name} 连接断开，尝试重新连接...")
 
         try:
             new_client = self._connect_with_retry(config, name)
             self._install_client(client_type, new_client, config, owned=True)
 
-            logger.info(f"✅ {name} 重新连接成功")
+            logger.info(f"{name} 重新连接成功")
             return new_client
 
         except Exception as e:
-            logger.error(f"❌ {name} 重新连接失败: {e}")
+            logger.error(f"{name} 重新连接失败: {e}")
             return None
 
     def execute_with_retry(self,
@@ -574,7 +571,7 @@ class RedisConnectionManager:
             except (redis.exceptions.ConnectionError,
                     redis.exceptions.TimeoutError) as e:
                 last_error = e
-                logger.warning(f"⚠️  操作失败 (第 {attempt}/{max_attempts} 次): {e}")
+                logger.warning(f"操作失败 (第 {attempt}/{max_attempts} 次): {e}")
 
                 if attempt < max_attempts:
                     # 尝试重连
@@ -593,7 +590,7 @@ class RedisConnectionManager:
 
             except Exception as e:
                 last_error = e
-                logger.error(f"❌ 操作失败（非网络错误）: {e}")
+                logger.error(f"操作失败（非网络错误）: {e}")
                 raise
 
         # 所有重试都失败

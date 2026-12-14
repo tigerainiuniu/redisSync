@@ -1,8 +1,6 @@
-# Redis 同步项目 — 测试报告
+# 历史测试记录：2026-04-06
 
-**生成时间**：2026-04-06（本轮复测）  
-**项目路径**：仓库根目录（原 `temp_review` 内容已提升至根目录）  
-**执行者**：自动化测试（Docker Compose / pytest / compileall / 配置检查 / E2E）
+本文保留当时记录的测试结果，不代表当前版本的测试数量或运行状态。当前测试方法见 [贡献指南](../CONTRIBUTING.md)。
 
 ---
 
@@ -15,8 +13,6 @@
 | 语法编译（compileall） | **通过** | `redis_sync` 与 `run_sync_service.py` |
 | 配置检查（`--check-config`） | **通过** | `config.docker.yaml` 解析与源/目标列表正确 |
 | 五 Redis E2E（`scripts/e2e_five_redis.py`） | **通过** | 源写入 → 对 4 目标各一轮全量 SCAN → 逐键 GET 校验 |
-
-**结论**：**本轮单测、配置检查与 Docker 五实例 E2E 全部通过。**
 
 ### 端口说明（重要）
 
@@ -87,9 +83,3 @@ python3 scripts/e2e_five_redis.py
 长驻混合同步 + Web：`python3 run_sync_service.py --config docker/redis-five/config.docker.yaml`（默认 Web `http://127.0.0.1:18080`）。
 
 停止容器：`cd docker/redis-five && docker compose down`。
-
----
-
-## 5. 可维护性说明
-
-将源端口从 6379 改为 **6378** 后，与常见本机 Redis 冲突概率更低，E2E 默认与 Compose 一致，减少「容器起不来 / 连错库」类问题。若需在 CI 固定 6379，应保证 job 内无其他服务占用该端口，或继续使用 6378 映射策略。

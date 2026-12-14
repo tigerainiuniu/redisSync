@@ -1,5 +1,5 @@
 """
-Redis Sync - 全面的Redis迁移和同步工具
+Redis Sync - Redis 数据迁移与同步工具
 
 此包提供了使用多种策略在Redis实例之间迁移数据的工具，
 包括SYNC、SCAN和REPLCONF命令。

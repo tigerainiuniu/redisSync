@@ -6,6 +6,7 @@ import pytest
 import redis
 
 import redis_sync.unified_incremental_service as unified_incremental_service
+from redis_sync.key_sync import SourceStateChangedError
 from redis_sync.sync_filters import KeySyncFilter
 from redis_sync.unified_incremental_service import UnifiedIncrementalService
 
@@ -1023,6 +1024,156 @@ def test_key_state_restore_compatibility_fallback_keeps_target_active(monkeypatc
             (b"RESTORE", b"first", b"0", b"newer-dump", b"REPLACE"),
             (b"RESTORE", b"second", b"0", b"compatible-dump", b"REPLACE"),
         ]
+    finally:
+        service.stop()
+
+
+@pytest.mark.parametrize("legacy_first", [False, True])
+@pytest.mark.parametrize("source_change", ["value", "deleted", "filtered"])
+def test_key_state_refreshes_all_targets_after_fallback_source_change(
+    monkeypatch, legacy_first, source_change
+):
+    healthy, healthy_pool = target_manager()
+    legacy, legacy_pool = target_manager()
+    source = FakeSource({b"key": (b"old-dump", -1, None, b"string")})
+    targets = {"healthy": healthy, "legacy": legacy}
+    if legacy_first:
+        targets = dict(reversed(list(targets.items())))
+    config = {"key_types": ["string"]} if source_change == "filtered" else {}
+    service = service_for(source=source, targets=targets, config=config)
+    failures = []
+    service.target_failure_callback = failures.append
+    original_response = legacy_pool.connection.read_response
+    fallback_dumps = []
+
+    def legacy_response():
+        if legacy_pool.connection.last_command[0] == b"RESTORE":
+            raise redis.ResponseError("DUMP payload version or checksum are wrong")
+        return original_response()
+
+    def fallback(_source, _target, key, *_args, expected_dump, **_options):
+        fallback_dumps.append(expected_dump)
+        if len(fallback_dumps) == 1:
+            if source_change == "deleted":
+                source.states.pop(key)
+            else:
+                key_type = b"hash" if source_change == "filtered" else b"string"
+                source.states[key] = (b"new-dump", -1, None, key_type)
+        current_dump = source.states.get(key, (None,))[0]
+        if current_dump != expected_dump:
+            raise SourceStateChangedError("source changed before fallback")
+        return True
+
+    monkeypatch.setattr(legacy_pool.connection, "read_response", legacy_response)
+    monkeypatch.setattr(unified_incremental_service, "_sync_key_fallback", fallback)
+    command = [b"SET", b"key", b"old"]
+    try:
+        assert service._on_command_received(command) is False
+        assert failures == []
+        assert service._pending_delivery_success == set()
+        assert service._on_command_received(command) is True
+        assert source.pipeline_executions == 2
+        for pool in (healthy_pool, legacy_pool):
+            assert pool.connection.sent[0] == (
+                b"RESTORE", b"key", b"0", b"old-dump", b"REPLACE"
+            )
+            assert len(pool.connection.sent) == 2
+            if source_change == "value":
+                assert pool.connection.sent[-1] == (
+                    b"RESTORE", b"key", b"0", b"new-dump", b"REPLACE"
+                )
+            else:
+                assert pool.connection.sent[-1][0] == (
+                    b"EVAL" if source_change == "filtered" else b"DEL"
+                )
+        assert fallback_dumps == (
+            [b"old-dump", b"new-dump"] if source_change == "value" else [b"old-dump"]
+        )
+        assert failures == []
+        assert not legacy_pool.connection.disconnected
+    finally:
+        service.stop()
+
+
+def test_key_state_refreshes_partial_multi_key_delivery_with_target_failure(monkeypatch):
+    healthy, healthy_pool = target_manager()
+    legacy, legacy_pool = target_manager()
+    broken, _broken_pool = target_manager(failures=1)
+    source = FakeSource({b"first": (b"old-first", -1), b"second": (b"old-second", -1)})
+    service = service_for(
+        source=source, targets={"healthy": healthy, "legacy": legacy, "broken": broken}
+    )
+    failed_targets = []
+    fallback_dumps = []
+
+    def remove_failed_target(name):
+        failed_targets.append(name)
+        service.unregister_target(name)
+
+    def legacy_response():
+        raise redis.ResponseError("DUMP payload version or checksum are wrong")
+
+    def fallback(_source, _target, key, *_args, expected_dump, **_options):
+        fallback_dumps.append(expected_dump)
+        if key == b"second" and expected_dump == b"old-second":
+            source.states = {b"first": (b"new-first", -1), b"second": (b"new-second", -1)}
+        if expected_dump != source.states[key][0]:
+            raise SourceStateChangedError("source changed after first key was applied")
+        return True
+
+    service.target_failure_callback = remove_failed_target
+    monkeypatch.setattr(service, "_command_keys", lambda _cmd: [b"first", b"second"])
+    monkeypatch.setattr(legacy_pool.connection, "read_response", legacy_response)
+    monkeypatch.setattr(unified_incremental_service, "_sync_key_fallback", fallback)
+    command = [b"MSET", b"first", b"old-first", b"second", b"old-second"]
+    try:
+        assert service._on_command_received(command) is False
+        assert failed_targets == ["broken"]
+        assert set(service.target_connections) == {"healthy", "legacy"}
+        assert service._on_command_received(command) is True
+        assert source.pipeline_executions == 2
+        assert fallback_dumps == [b"old-first", b"old-second", b"new-first", b"new-second"]
+        for pool in (healthy_pool, legacy_pool):
+            assert pool.connection.sent == [
+                (b"RESTORE", b"first", b"0", b"old-first", b"REPLACE"),
+                (b"RESTORE", b"second", b"0", b"old-second", b"REPLACE"),
+                (b"RESTORE", b"first", b"0", b"new-first", b"REPLACE"),
+                (b"RESTORE", b"second", b"0", b"new-second", b"REPLACE"),
+            ]
+    finally:
+        service.stop()
+
+
+def test_key_state_refreshes_stale_snapshot_after_target_recovery(monkeypatch):
+    manager, _pool = target_manager(failures=1)
+    source = FakeSource({b"key": (b"old-dump", -1)})
+    service = service_for(source=source, targets={"target": manager})
+    service.target_failure_callback = service.unregister_target
+    recovered, recovered_pool = target_manager()
+    fallback_dumps = []
+
+    def legacy_response():
+        raise redis.ResponseError("DUMP payload version or checksum are wrong")
+
+    def fallback(_source, _target, key, *_args, expected_dump, **_options):
+        fallback_dumps.append(expected_dump)
+        if expected_dump != source.states[key][0]:
+            raise SourceStateChangedError("source changed during target recovery")
+        return True
+
+    monkeypatch.setattr(recovered_pool.connection, "read_response", legacy_response)
+    monkeypatch.setattr(unified_incremental_service, "_sync_key_fallback", fallback)
+    command = [b"SET", b"key", b"old"]
+    try:
+        assert service._on_command_received(command) is False
+        assert service.target_connections == {}
+        source.states[b"key"] = (b"new-dump", -1)
+        service.register_target("target", recovered)
+        assert service._on_command_received(command) is False
+        assert service.target_connections == {"target": recovered}
+        assert service._on_command_received(command) is True
+        assert source.pipeline_executions == 2
+        assert fallback_dumps == [b"old-dump", b"new-dump"]
     finally:
         service.stop()
 

@@ -222,16 +222,16 @@ class MigrationOrchestrator:
             ):
                 self._raise_if_cancelled()
                 verify_start = time.time()
-                logger.info("🔍 开始验证迁移...")
+                logger.info("开始验证迁移...")
                 verification_results = self._verify_migration(config)
                 verify_elapsed = time.time() - verify_start
                 results['verification'] = verification_results
                 results['verification_time'] = verify_elapsed
 
                 if verification_results.get('success', False):
-                    logger.info(f"✅ 迁移验证通过 (耗时: {verify_elapsed:.2f}秒)")
+                    logger.info(f"迁移验证通过 (耗时: {verify_elapsed:.2f}秒)")
                 else:
-                    logger.warning(f"⚠️  迁移验证失败 (耗时: {verify_elapsed:.2f}秒)")
+                    logger.warning(f"迁移验证失败 (耗时: {verify_elapsed:.2f}秒)")
                     migration_ok = False
                     results['errors'].append('迁移验证失败')
 
@@ -525,6 +525,7 @@ class MigrationOrchestrator:
                     else config.key_types
                 ),
                 key_filter=key_filter_from_migration_config(config),
+                preserve_ttl=config.preserve_ttl,
             )
 
             total_compared = comparison_results.get('total_compared', 0)

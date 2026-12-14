@@ -2,6 +2,7 @@ import gc
 import threading
 import time
 import weakref
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -13,6 +14,7 @@ import redis_sync.key_sync as key_sync_module
 from redis_sync.full_migration_handler import FullMigrationHandler
 from redis_sync.incremental_migration_handler import IncrementalMigrationHandler
 from redis_sync.key_sync import sync_key_with_dump_restore
+from redis_sync.migration_orchestrator import MigrationConfig, MigrationOrchestrator
 from redis_sync.scan_handler import ScanHandler
 from redis_sync.sync_filters import KeySyncFilter
 
@@ -293,6 +295,70 @@ def test_cross_version_stream_verification_remains_conservative():
     assert comparison["types_match"] is True
     assert comparison["values_match"] is False
     assert comparison["ttl_match"] is True
+
+
+@pytest.mark.parametrize(
+    "preserve_ttl,source_ttl,target_ttl,expected_success",
+    [
+        (False, 60, -1, True),
+        (False, -1, -1, True),
+        (False, 60, 60, False),
+        (False, 60, 0, False),
+        (False, 60, -2, False),
+        (True, 60, 59, True),
+        (True, 60, -1, False),
+    ],
+)
+def test_full_verification_applies_migration_ttl_policy(
+    preserve_ttl, source_ttl, target_ttl, expected_success
+):
+    source = MagicMock()
+    source.scan.return_value = (0, [b"expiring"])
+    source.type.return_value = b"string"
+    source.dump.return_value = b"same-dump"
+    source.ttl.return_value = source_ttl
+    target = MagicMock()
+    target.exists.return_value = 1
+    target.type.return_value = b"string"
+    target.dump.return_value = b"same-dump"
+    target.ttl.return_value = target_ttl
+    orchestrator = MigrationOrchestrator(SimpleNamespace())
+    orchestrator.scan_handler = ScanHandler(source, target)
+
+    result = orchestrator._verify_migration(
+        MigrationConfig(preserve_ttl=preserve_ttl)
+    )
+
+    assert result["success"] is expected_success
+    assert result["total_compared"] == 1
+    assert result["matching_keys"] == int(expected_success)
+    assert result["details"]["ttl_mismatches"] == int(not expected_success)
+    assert result["details"]["value_mismatches"] == 0
+    assert result["details"]["errors"] == []
+
+
+def test_no_ttl_verification_still_checks_values():
+    source = MagicMock()
+    source.scan.return_value = (0, [b"expiring"])
+    source.type.return_value = b"string"
+    source.dump.return_value = b"source-dump"
+    source.get.return_value = b"source-value"
+    source.ttl.return_value = 60
+    target = MagicMock()
+    target.exists.return_value = 1
+    target.type.return_value = b"string"
+    target.dump.return_value = b"target-dump"
+    target.get.return_value = b"target-value"
+    target.ttl.return_value = -1
+    orchestrator = MigrationOrchestrator(SimpleNamespace())
+    orchestrator.scan_handler = ScanHandler(source, target)
+
+    result = orchestrator._verify_migration(MigrationConfig(preserve_ttl=False))
+
+    assert result["success"] is False
+    assert result["details"]["ttl_mismatches"] == 0
+    assert result["details"]["value_mismatches"] == 1
+    assert result["details"]["errors"] == []
 
 
 @pytest.mark.parametrize("strategy", ["scan", "dump_restore"])

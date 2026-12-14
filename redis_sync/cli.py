@@ -1,8 +1,4 @@
-"""
-Redis Sync工具的命令行界面。
-
-为Redis迁移和同步操作提供全面的CLI。
-"""
+"""Redis 数据迁移、比较和连接信息查询命令。"""
 
 import json
 import socket
@@ -28,7 +24,7 @@ from .migration_orchestrator import MigrationOrchestrator, MigrationConfig, Migr
 @click.option('--quiet', '-q', is_flag=True, help='除错误外抑制输出')
 @click.pass_context
 def cli(ctx, config, verbose, quiet):
-    """Redis Sync - 全面的Redis迁移和同步工具。"""
+    """Redis 数据迁移与同步工具。"""
     ctx.ensure_object(dict)
     
     # Load configuration

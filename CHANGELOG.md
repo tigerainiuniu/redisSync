@@ -1,16 +1,11 @@
-# 更新日志 / Changelog
-
-所有重要的项目变更都会记录在此文件中。
-
-All notable changes to this project will be documented in this file.
-
-格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
-版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+# 更新日志
 
 ## [Unreleased]
 
 ### Fixed
 
+- 修复跨版本 RESTORE 降级遇到源键变化后持续重试旧快照的问题；重新捕获状态后向所有活动目标重发。
+- 修复 `preserve_ttl: false` 的完整校验误报；按配置检查目标键是否为永久键。
 - 修复 PSYNC 并行分发在无活动目标、目标恢复、写入超时和服务停止时的确认与连接生命周期问题。
 - 修复 `COMMAND GETKEYS` 复用失效空闲连接时反复等待超时的问题。首次使用或距上次成功查询满 60 秒后先重连，保留最长 10 秒的 socket 超时和一次连接重试；失败时继续保留待同步变更。归还连接前恢复原 socket 超时，包括无超时限制的情况。
 - 修复键大小过滤在 DUMP 后才执行的内存放大，以及启用 `max_key_size` 后全量迁移退化为逐键网络往返的问题；源端改为批量原子预检与 DUMP，并对源捕获和目标 RESTORE 管道实施负载上限。
@@ -25,107 +20,6 @@ All notable changes to this project will be documented in this file.
 
 ## [1.0.0] - 2025-01-03
 
-### ✨ 新增 / Added
+首版包含一对多同步、SCAN 全量迁移、SYNC/PSYNC 复制、TTL 保留、Web 状态页和 systemd 配置。
 
-- 🎯 **一对多同步**：支持一个源 Redis 同步到多个目标 Redis
-- ⚡ **性能优化**：统一扫描 + 并行分发，多目标场景性能提升 67%
-- 🔄 **三种同步模式**：
-  - SCAN 模式：基于 SCAN 命令的轮询检测（稳定可靠）
-  - SYNC 模式：基于 SYNC 命令的全量同步
-  - PSYNC 模式：基于 PSYNC 协议的实时同步（带 REPLCONF ACK 心跳）
-- 💓 **REPLCONF ACK 心跳机制**：完整实现 Redis 复制协议，每秒发送心跳
-- 📊 **全量 + 增量同步**：支持全量迁移和增量同步
-- 🌐 **Web 管理界面**：实时监控同步状态和性能指标
-- 🛡️ **故障恢复**：自动重连、重试机制
-- 📝 **详细日志**：完整的操作日志和性能监控
-- 🔐 **安全连接**：支持 SSL/TLS 和密码认证
-
-### 🎯 支持的数据类型 / Supported Data Types
-
-- ✅ String（字符串）
-- ✅ Hash（哈希）
-- ✅ List（列表）
-- ✅ Set（集合）
-- ✅ ZSet（有序集合）
-- ✅ Stream（流）
-
-### 🔧 核心功能 / Core Features
-
-- **连接管理**：智能连接池和重连机制
-- **命令去重**：MD5 哈希 + 时间窗口 + LRU 缓存
-- **TTL 保持**：支持过期时间迁移
-- **批量操作**：高效的批量数据传输
-- **进度监控**：实时同步进度和统计信息
-- **配置灵活**：YAML 配置文件，支持复杂策略
-
-### 🌍 跨境优化 / Cross-Border Optimization
-
-- 自动重试机制（最多 999 次）
-- 连接超时配置
-- 网络异常处理
-- 断线自动重连
-
-### 📦 部署支持 / Deployment Support
-
-- systemd 服务配置
-- 后台运行支持
-- 进程管理脚本
-- 日志轮转
-
-### 🐛 已知问题 / Known Issues
-
-- 腾讯云 Redis 的 PSYNC 模式可能不稳定（建议使用 SCAN 模式）
-- 大型 Stream 数据迁移较慢（逐条添加）
-
-### 📚 文档 / Documentation
-
-- ✅ README.md - 完整的项目说明
-- ✅ CONTRIBUTING.md - 贡献指南
-- ✅ LICENSE - MIT 许可证
-- ✅ config.yaml.example - 配置示例
-
----
-
-## [未来计划] / Future Plans
-
-### 🚀 计划中的功能
-
-- [ ] Docker 支持
-- [ ] 数据验证和一致性检查
-- [ ] 更多的同步策略
-- [ ] 性能基准测试
-- [ ] 单元测试覆盖
-- [ ] CI/CD 集成
-- [ ] 多语言文档（英文）
-- [ ] 监控指标导出（Prometheus）
-- [ ] 数据压缩传输
-- [ ] 增量备份功能
-
-### 💡 欢迎贡献
-
-如果你有好的想法或建议，欢迎：
-- 提交 [Issue](https://github.com/tigerainiuniu/redisSync/issues)
-- 提交 [Pull Request](https://github.com/tigerainiuniu/redisSync/pulls)
-
----
-
-## 版本说明 / Version Notes
-
-### 版本号格式
-
-- **主版本号**：不兼容的 API 变更
-- **次版本号**：向下兼容的功能新增
-- **修订号**：向下兼容的问题修复
-
-### 标签说明
-
-- `Added` - 新增功能
-- `Changed` - 功能变更
-- `Deprecated` - 即将废弃的功能
-- `Removed` - 已移除的功能
-- `Fixed` - Bug 修复
-- `Security` - 安全相关
-
----
-
-**感谢所有贡献者！** / **Thanks to all contributors!**
+历史版本中的同步路径、命令去重和重试行为已有调整。当前支持范围及配置约束以 [README](README.md) 为准。
